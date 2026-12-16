@@ -1,13 +1,24 @@
-# 适用于 60 秒抓取。目标 job 使用 onvif_cameras 前缀，各通道保留独立标签。
-# 无有效测量时 Exporter 会省略样本。150 秒窗口跨过一次空缺，恢复时直接采用最新值。
+# 每 30 秒评估，适用于 30 秒或 60 秒抓取。抓取超时由 Prometheus 设置，须小于抓取间隔。
+# 摄像机目标用 onvif_camera="true" 标记。原 onvif_cameras 前缀仍有效，显式 false 可排除。
+# 标签应在抓取前添加，让 up 和 probe_success 的标签一致。各通道保留独立标签。
+# 无有效测量时 Exporter 会省略样本。150 秒窗口跨过短暂空缺，恢复时直接采用最新值。
 # expect_audio=true 要求音频检测，false 跳过静音告警。未设置时只检查已有的音量样本。
 # expect_ptz=true 要求三个轴齐全。其余点位只检查配置了期望值的轴。
 groups:
   - name: onvif-exporter.rules
     interval: 30s
     rules:
+      # 在同一组中先隔离摄像机目标，保留完整标签，避免将其他探针或通道纳入告警。
+      - record: onvif:camera_up
+        expr: up{onvif_camera="true"} or up{job=~"onvif_cameras.*",onvif_camera!="false"}
+
+      - record: onvif:camera_probe_success
+        expr: |
+          (probe_success{onvif_camera="true"} or probe_success{job=~"onvif_cameras.*",onvif_camera!="false"})
+          unless (onvif:camera_up == 0)
+
       - alert: OnvifCameraProbeFailed
-        expr: probe_success{job=~"onvif_cameras.*"} == 0
+        expr: onvif:camera_probe_success == 0
         for: 3m
         labels:
           severity: critical
@@ -16,7 +27,7 @@ groups:
           description: "{{ $labels.instance }} ONVIF 通信或鉴权失败超过 3 分钟。"
 
       - alert: OnvifCameraProbeMissing
-        expr: up{job=~"onvif_cameras.*"} == 0
+        expr: onvif:camera_up == 0
         for: 3m
         labels:
           severity: critical
@@ -26,7 +37,7 @@ groups:
 
       - alert: OnvifVideoStreamFailed
         expr: |
-          (probe_success == 1)
+          (onvif:camera_probe_success == 1)
           and (last_over_time(onvif_video_stream_exists[150s]) == 0)
           and (avg_over_time(onvif_video_stream_exists[5m]) < 0.5)
           and (count_over_time(onvif_video_stream_exists[5m]) >= 2)
@@ -38,7 +49,7 @@ groups:
           description: "{{ $labels.instance }} ONVIF 正常，最近一次首帧读取失败，且近 5 分钟有效样本的成功率低于 50%。"
 
       - alert: OnvifVideoStreamCacheStale
-        expr: probe_success == 1 and onvif_video_stream_cache_valid == 0
+        expr: onvif:camera_probe_success == 1 and onvif_video_stream_cache_valid == 0
         for: 10m
         labels:
           severity: info
@@ -48,7 +59,7 @@ groups:
 
       - alert: OnvifVideoStreamCacheLowCoverage
         expr: |
-          (probe_success == 1)
+          (onvif:camera_probe_success == 1)
           and (count_over_time(onvif_video_stream_cache_valid[10m]) >= 5)
           and (avg_over_time(onvif_video_stream_cache_valid[10m]) < 0.8)
           and (changes(onvif_video_stream_cache_valid[10m]) >= 3)
@@ -61,7 +72,7 @@ groups:
 
       - alert: OnvifVideoAnalysisCacheLowCoverage
         expr: |
-          (probe_success == 1)
+          (onvif:camera_probe_success == 1)
           and (count_over_time(onvif_video_analysis_cache_valid[10m]) >= 5)
           and (avg_over_time(onvif_video_analysis_cache_valid[10m]) < 0.8)
           and (changes(onvif_video_analysis_cache_valid[10m]) >= 3)
@@ -74,7 +85,7 @@ groups:
 
       - alert: OnvifAudioCacheLowCoverage
         expr: |
-          (probe_success == 1)
+          (onvif:camera_probe_success == 1)
           and (count_over_time(onvif_audio_cache_valid{expect_audio="true"}[10m]) >= 5)
           and (avg_over_time(onvif_audio_cache_valid{expect_audio="true"}[10m]) < 0.8)
           and (changes(onvif_audio_cache_valid{expect_audio="true"}[10m]) >= 3)
@@ -88,7 +99,7 @@ groups:
       - alert: OnvifVideoBlackScreen
         expr: |
           (last_over_time(onvif_video_is_black_screen[150s]) == 1)
-          and (probe_success == 1)
+          and (onvif:camera_probe_success == 1)
           and (max_over_time(onvif_video_analysis_cache_valid[150s]) == 1)
           unless (onvif_video_stream_exists == 0)
         for: 5m
@@ -98,12 +109,14 @@ groups:
           summary: "摄像机画面疑似黑屏或遮挡"
           description: "{{ $labels.instance }} 平均亮度低于 BLACK_THRESHOLD，持续 5 分钟。"
 
+      # 持续黑屏可同时引起过暗、模糊和偏色。保留黑屏主告警，单帧黑屏不打断其余巡检。
       - alert: OnvifVideoTooDark
         expr: |
           (last_over_time(onvif_video_cv_brightness[150s]) < 20)
-          and (probe_success == 1)
+          and (onvif:camera_probe_success == 1)
           and (max_over_time(onvif_video_analysis_cache_valid[150s]) == 1)
           unless (onvif_video_stream_exists == 0)
+          unless (min_over_time(onvif_video_is_black_screen[5m]) == 1)
         for: 10m
         labels:
           severity: warning
@@ -114,9 +127,10 @@ groups:
       - alert: OnvifVideoLowContrast
         expr: |
           (last_over_time(onvif_video_cv_contrast[150s]) < 8)
-          and (probe_success == 1)
+          and (onvif:camera_probe_success == 1)
           and (max_over_time(onvif_video_analysis_cache_valid[150s]) == 1)
           unless (onvif_video_stream_exists == 0)
+          unless (min_over_time(onvif_video_is_black_screen[5m]) == 1)
         for: 10m
         labels:
           severity: warning
@@ -127,9 +141,10 @@ groups:
       - alert: OnvifVideoLowSharpness
         expr: |
           (last_over_time(onvif_video_cv_sharpness[150s]) < avg_over_time(onvif_video_cv_sharpness[1h]) * 0.3)
-          and (probe_success == 1)
+          and (onvif:camera_probe_success == 1)
           and (max_over_time(onvif_video_analysis_cache_valid[150s]) == 1)
           unless (onvif_video_stream_exists == 0)
+          unless (min_over_time(onvif_video_is_black_screen[5m]) == 1)
         for: 10m
         labels:
           severity: warning
@@ -141,9 +156,10 @@ groups:
         expr: |
           (last_over_time(onvif_video_cv_red_blue_ratio[150s]) > 1.8
            or last_over_time(onvif_video_cv_red_blue_ratio[150s]) < 0.5)
-          and (probe_success == 1)
+          and (onvif:camera_probe_success == 1)
           and (max_over_time(onvif_video_analysis_cache_valid[150s]) == 1)
           unless (onvif_video_stream_exists == 0)
+          unless (min_over_time(onvif_video_is_black_screen[5m]) == 1)
         for: 10m
         labels:
           severity: warning
@@ -151,11 +167,28 @@ groups:
           summary: "摄像机画面疑似偏色"
           description: "{{ $labels.instance }} 红蓝通道比明显异常，可能是 IR-Cut 滤光片或白平衡问题。"
 
+      # 近 6 分钟至少有 5 份状态，且 4 分钟前已在采集。idelta 要求最后两份读数均为 0，
+      # 避免重复评估同一份失败读数。此前已持续静音时，两次失败即可接替静音告警。
+      # 缓存有效和过期都算一次状态。若连状态都缺失，由 OnvifAudioMetricsMissing 处理。
+      - record: onvif:audio_probe_failed
+        expr: |
+          (onvif:camera_probe_success{expect_audio="true"} == 1)
+          and (onvif_audio_probe_success == 0)
+          and onvif_audio_cache_valid
+          and (idelta(onvif_audio_probe_success[150s]) == 0)
+          and (count_over_time(onvif_audio_probe_success[6m]) >= 5)
+          and present_over_time(onvif_audio_probe_success[2m] offset 4m)
+          and (
+            (max_over_time(onvif_audio_probe_success[6m]) == 0)
+            or (max_over_time(onvif_audio_mean_volume_db[6m]) <= -90)
+          )
+
       - alert: OnvifAudioSilent
         expr: |
           (last_over_time(onvif_audio_mean_volume_db{expect_audio!="false"}[150s]) <= -90)
-          and (probe_success == 1)
+          and (onvif:camera_probe_success == 1)
           and (max_over_time(onvif_audio_probe_success[150s]) == 1)
+          unless onvif:audio_probe_failed
         for: 15m
         labels:
           severity: info
@@ -163,20 +196,8 @@ groups:
           summary: "摄像机音频疑似静音"
           description: "{{ $labels.instance }} 有效音量样本持续接近静音，请检查麦克风和输入增益。"
 
-      # 近 6 分钟至少 5 份状态，允许抓取抖动。idelta 要求最后两份读数均为 0，
-      # 避免重复评估同一份失败读数。此前已持续静音时，两次失败即可接替静音告警。
-      # 缓存有效和过期都算一次状态。若连状态都缺失，由下一条告警处理。
       - alert: OnvifAudioProbeFailed
-        expr: |
-          (probe_success{expect_audio="true"} == 1)
-          and (onvif_audio_probe_success == 0)
-          and onvif_audio_cache_valid
-          and (idelta(onvif_audio_probe_success[150s]) == 0)
-          and (count_over_time(onvif_audio_probe_success[6m]) >= 5)
-          and (
-            (max_over_time(onvif_audio_probe_success[6m]) == 0)
-            or (max_over_time(onvif_audio_mean_volume_db[6m]) <= -90)
-          )
+        expr: onvif:audio_probe_failed == 1
         labels:
           severity: warning
         annotations:
@@ -185,7 +206,7 @@ groups:
 
       - alert: OnvifAudioMetricsMissing
         expr: |
-          (probe_success{job=~"onvif_cameras.*",expect_audio="true"} == 1)
+          (onvif:camera_probe_success{expect_audio="true"} == 1)
           unless (onvif_audio_probe_success and onvif_audio_cache_valid)
         for: 5m
         labels:
@@ -195,7 +216,7 @@ groups:
           description: "{{ $labels.instance }} 要求检测音频，但未收到完整的采样状态，请检查 ENABLE_AUDIO 和 Exporter 版本。"
 
       - alert: OnvifCameraTimeDrift
-        expr: abs(onvif_system_time_drift_seconds) > 300
+        expr: (abs(onvif_system_time_drift_seconds) > 300) and (onvif:camera_probe_success == 1)
         for: 5m
         labels:
           severity: warning
@@ -204,7 +225,7 @@ groups:
           description: "{{ $labels.instance }} 与服务器时间偏差超过 300 秒，可能影响录像取证和事件回溯。"
 
       - alert: OnvifAutofocusDisabled
-        expr: onvif_imaging_autofocus_enabled == 0
+        expr: (onvif_imaging_autofocus_enabled == 0) and (onvif:camera_probe_success == 1)
         for: 10m
         labels:
           severity: info
@@ -214,13 +235,13 @@ groups:
 
       - alert: OnvifPtzUnsupportedOrFailed
         expr: |
-          (probe_success{job=~"onvif_cameras.*"} == 1)
+          (onvif:camera_probe_success == 1)
           and (
-            ((onvif_ptz_expected_pan or probe_success{expect_ptz="true"})
+            ((onvif_ptz_expected_pan or onvif:camera_probe_success{expect_ptz="true"})
              unless (onvif_ptz_pan and onvif_ptz_supported == 1))
-            or ((onvif_ptz_expected_tilt or probe_success{expect_ptz="true"})
+            or ((onvif_ptz_expected_tilt or onvif:camera_probe_success{expect_ptz="true"})
                 unless (onvif_ptz_tilt and onvif_ptz_supported == 1))
-            or ((onvif_ptz_expected_zoom or probe_success{expect_ptz="true"})
+            or ((onvif_ptz_expected_zoom or onvif:camera_probe_success{expect_ptz="true"})
                 unless (onvif_ptz_zoom and onvif_ptz_supported == 1))
           )
         for: 10m
@@ -234,7 +255,7 @@ groups:
         expr: |
           (abs(onvif_ptz_pan - onvif_ptz_expected_pan) > 0.001)
           and (onvif_ptz_supported == 1)
-          and (probe_success == 1)
+          and (onvif:camera_probe_success == 1)
         for: 2m
         labels:
           severity: warning
@@ -246,7 +267,7 @@ groups:
         expr: |
           (abs(onvif_ptz_tilt - onvif_ptz_expected_tilt) > 0.001)
           and (onvif_ptz_supported == 1)
-          and (probe_success == 1)
+          and (onvif:camera_probe_success == 1)
         for: 2m
         labels:
           severity: warning
@@ -258,7 +279,7 @@ groups:
         expr: |
           (abs(onvif_ptz_zoom - onvif_ptz_expected_zoom) > 0.001)
           and (onvif_ptz_supported == 1)
-          and (probe_success == 1)
+          and (onvif:camera_probe_success == 1)
         for: 2m
         labels:
           severity: warning
@@ -283,20 +304,65 @@ groups:
           summary: "视频解码任务超时"
           description: "{{ $labels.instance }} 近 10 分钟有视频任务超过总时限，请检查 RTSP 连通性、解码负载和进程池重建情况。"
 
+      # 一次跳增在 5 分钟窗口中停留不足 5 分钟。要求连续 5 分钟满足条件，
+      # 过滤偶发丢弃和超时，同时捕捉两次抓取之间出现的短促满队列。
       - alert: OnvifExporterCvQueueBacklog
-        expr: onvif_exporter_cv_queue_size >= 0.8 * onvif_exporter_cv_queue_capacity
+        expr: |
+          (onvif_exporter_cv_queue_size >= 0.8 * (onvif_exporter_cv_queue_capacity > 0))
+          or (increase(onvif_exporter_cv_queue_full_total[5m]) > 0)
         for: 5m
         labels:
           severity: warning
         annotations:
           summary: "ONVIF Exporter CV 队列积压"
-          description: "CV 后台队列持续高于 80%。低内存机器优先降低抓取频率或拉长 CV 刷新间隔。"
+          description: "{{ $labels.instance }} 视频队列持续达到容量的 80% 或反复拒绝刷新任务，请检查解码耗时和视频并发。"
+
+      - alert: OnvifExporterAudioQueueBacklog
+        expr: |
+          (onvif_exporter_audio_queue_size >= 0.8 * (onvif_exporter_audio_queue_capacity > 0))
+          or (increase(onvif_exporter_audio_queue_full_total[5m]) > 0)
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "ONVIF Exporter 音频队列积压"
+          description: "{{ $labels.instance }} 音频队列持续达到容量的 80% 或反复拒绝采样任务，请检查音轨、采样耗时和音频并发。"
+
+      - alert: OnvifExporterAudioTaskTimeout
+        expr: increase(onvif_exporter_audio_task_timeouts_total[5m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "ONVIF Exporter 音频任务反复超时"
+          description: "{{ $labels.instance }} 音频采样反复耗尽任务总时限，请检查候选音轨和 FFmpeg 连接耗时。"
+
+      - alert: OnvifExporterOnvifQueueTimeout
+        expr: increase(onvif_exporter_onvif_queue_timeouts_total[5m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "ONVIF 探测排队反复超时"
+          description: "{{ $labels.instance }} 探测请求反复在等待线程时超时，请检查并发上限和慢设备。"
+
+      - alert: OnvifExporterOnvifTimeout
+        expr: increase(onvif_exporter_onvif_timeouts_total[5m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "ONVIF 探测反复超时"
+          description: "{{ $labels.instance }} 已开始的探测反复超时，请检查摄像机响应、网络和 ONVIF 请求时限。"
 
       - alert: OnvifExporterCvCacheTooLarge
-        expr: onvif_exporter_cv_cache_entries >= 0.9 * 256
+        expr: |
+          (onvif_exporter_cv_cache_entries >= 0.9 * (onvif_exporter_cv_cache_capacity > 0))
+          or (onvif_exporter_cv_stream_cache_entries >= 0.9 * (onvif_exporter_cv_cache_capacity > 0))
+          or (onvif_exporter_audio_cache_entries >= 0.9 * (onvif_exporter_cv_cache_capacity > 0))
         for: 10m
         labels:
           severity: warning
         annotations:
-          summary: "ONVIF Exporter CV 缓存接近上限"
-          description: "CV 缓存 target 数接近 CV_CACHE_MAX_ENTRIES。如果你修改了 CV_CACHE_MAX_ENTRIES，请同步调整该规则里的 256。"
+          summary: "ONVIF Exporter 媒体缓存接近上限"
+          description: "{{ $labels.instance }} 视频流、画面分析或音频缓存持续达到配置上限的 90%，请检查目标数量和缓存淘汰情况。"

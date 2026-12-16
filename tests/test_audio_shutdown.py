@@ -53,6 +53,19 @@ class AudioShutdownTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(runtime.audio_jobs.active)
         self.assertFalse(runtime.audio.entries)
 
+    async def test_audio_timeout_is_counted_per_refresh_and_cache_hits_do_not_count(self):
+        backend = Mock(side_effect=[
+            (None, [{"deadline_exceeded": False}, {"deadline_exceeded": True}]),
+            ({"audio_probe_success": True}, [{"deadline_exceeded": False}]),
+        ])
+        runtime = self.runtime(backend)
+        jobs = runtime.audio_jobs
+        runtime.start()
+        for key in ("A", "A", "B", "B"):
+            runtime.snapshot(key, "rtsp://camera.invalid/video", candidates())
+            await asyncio.wait_for(jobs.queue.join(), 2)
+        self.assertEqual((jobs.tasks, jobs.successes, jobs.timeouts, jobs.failures), (2, 1, 1, 0))
+
     async def test_one_argument_audio_backend_still_receives_original_candidates(self):
         seen = []
 

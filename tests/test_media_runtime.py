@@ -110,6 +110,28 @@ class VideoPoolTests(unittest.IsolatedAsyncioTestCase):
 
 
 class JobTests(unittest.IsolatedAsyncioTestCase):
+    async def test_completed_work_counts_queue_and_execution_time_only_once(self):
+        jobs = media.Jobs(capacity=2)
+        with patch.object(media, "time") as clock:
+            clock.monotonic.return_value = 10
+            jobs.submit("ok", VIDEO)
+            jobs.submit("ok", VIDEO)
+            jobs.submit("no-frame", VIDEO)
+            clock.monotonic.return_value = 14
+
+            async def finish(key, payload):
+                clock.monotonic.return_value += 2
+                return key == "ok"
+
+            worker = asyncio.create_task(jobs.worker(finish))
+            try:
+                await asyncio.wait_for(jobs.queue.join(), 2)
+            finally:
+                worker.cancel()
+                await asyncio.gather(worker, return_exceptions=True)
+        self.assertEqual((jobs.tasks, jobs.successes, jobs.failures), (2, 1, 0))
+        self.assertEqual((jobs.queue_wait, jobs.duration), (10, 4))
+
     async def test_queue_full_cancel_and_exception_release_markers(self):
         jobs = media.Jobs(capacity=1)
         self.assertEqual(jobs.submit("A", VIDEO), "queued")
@@ -130,6 +152,7 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
             await worker
         await asyncio.wait_for(jobs.queue.join(), 2)
         self.assertFalse(jobs.active)
+        self.assertEqual((jobs.tasks, jobs.successes), (0, 0))
 
         async def fail(key, payload):
             raise ValueError("private-ticket")
@@ -143,6 +166,7 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(worker.done())
             self.assertFalse(jobs.active)
             self.assertEqual(jobs.failures, 1)
+            self.assertEqual((jobs.tasks, jobs.successes), (1, 0))
         finally:
             worker.cancel()
             await asyncio.gather(worker, return_exceptions=True)

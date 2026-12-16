@@ -101,6 +101,7 @@ class AudioAnalysisTests(unittest.TestCase):
         self.assertIsNone(result)
         self.assertEqual([c.kwargs["timeout"] for c in run.call_args_list], [8, 4])
         self.assertEqual([(a["profile_token"], a["elapsed"]) for a in attempts], [("A", 8), ("B", 4)])
+        self.assertEqual([a["deadline_exceeded"] for a in attempts], [False, True])
         self.assertTrue(all(not a["success"] for a in attempts))
         self.assertNotIn("fake-pass", " ".join(logs.output))
 

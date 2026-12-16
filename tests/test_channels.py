@@ -162,6 +162,23 @@ class ChannelTests(unittest.TestCase):
                 _, _, ptz, *_ = camera_probe.sync_onvif_probe(*CAMERA, "a")
                 self.assertEqual(ptz, expected)
 
+    def test_declared_limits_filter_only_matching_axes_in_the_same_space(self):
+        ns = SimpleNamespace
+        bounds = ns(URI="pt", XRange=ns(Min=-1, Max=1), YRange=ns(Min=-1, Max=1))
+        config = ns(PanTiltLimits=ns(Range=bounds), DefaultAbsolutePantTiltPositionSpace="pt",
+                    ZoomLimits=ns(Range=ns(URI="z", XRange=ns(Min=0, Max=1))))
+        position = ns(PanTilt=ns(x=-12, y=500, space="pt"), Zoom=ns(x=0, space="z"))
+        self.assertEqual(camera_probe._ptz_coordinates(position, config), {"zoom": 0})
+        position.PanTilt = ns(x=-1, y=1.5)
+        position.Zoom.x = 1.1
+        self.assertEqual(camera_probe._ptz_coordinates(position, config), {"pan": -1})
+        position.PanTilt = ns(x=90, y=30, space="degrees")
+        self.assertEqual(camera_probe._ptz_coordinates(position, config), {"pan": 90, "tilt": 30})
+        bounds.XRange = ns(Min=0, Max=0)
+        bounds.YRange = ns(Min=float("nan"), Max=1)
+        position.PanTilt.space = "pt"
+        self.assertEqual(camera_probe._ptz_coordinates(position, config), {"pan": 90, "tilt": 30})
+
     def test_strict_zero_check_only_discards_three_complete_zeros(self):
         pos = self.ptz.GetStatus.return_value.Position
         pos.PanTilt.x = pos.PanTilt.y = pos.Zoom.x = 0.0

@@ -12,6 +12,7 @@ from urllib.parse import urlencode
 
 import main
 from access_policy import AccessPolicy
+from onvif_runtime import OnvifStats
 
 MONITOR = ("observer", "monitor-secret")
 CONTROL = ("operator", "control-secret")
@@ -42,7 +43,7 @@ class HttpAccessTests(unittest.IsolatedAsyncioTestCase):
         ))
         self.control = AsyncMock(return_value="ok")
         self.enterContext(patch.multiple(
-            main, thread_pool=SimpleNamespace(run=self.probe), control_pool=SimpleNamespace(run=self.control),
+            main, thread_pool=SimpleNamespace(run=self.probe, stats=OnvifStats()), control_pool=SimpleNamespace(run=self.control),
             ENABLE_AUDIO=True, AUDIO_WORKER_COUNT=1,
         ))
         # Inspect submissions without starting the media workers.

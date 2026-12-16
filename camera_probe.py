@@ -274,7 +274,24 @@ def select_ptz_profile(profiles, stream_profile):
     return None
 
 
-def _ptz_coordinates(position) -> dict[str, float] | None:
+def _outside_axis_limits(config, vector, group, field, value):
+    """Apply only usable bounds expressed in the same coordinate space as the status."""
+    bounds = getattr(getattr(config, group + "Limits", None), "Range", None)
+    default = "DefaultAbsolutePantTiltPositionSpace" if group == "PanTilt" else "DefaultAbsoluteZoomPositionSpace"
+    space = getattr(vector, "space", None) or getattr(config, default, None)
+    if not space or getattr(bounds, "URI", None) != space:
+        return False
+    axis_range = getattr(bounds, field.upper() + "Range", None)
+    try:
+        low, high = float(axis_range.Min), float(axis_range.Max)
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        return False
+    if not (math.isfinite(low) and math.isfinite(high) and low < high):
+        return False
+    return not (low <= value <= high)
+
+
+def _ptz_coordinates(position, config=None) -> dict[str, float] | None:
     pan_tilt = getattr(position, "PanTilt", None)
     zoom = getattr(position, "Zoom", None)
     coords = {}
@@ -283,7 +300,8 @@ def _ptz_coordinates(position) -> dict[str, float] | None:
             value = float(getattr(vector, field, None))
         except (TypeError, ValueError, OverflowError):
             continue
-        if math.isfinite(value):
+        group = "Zoom" if axis == "zoom" else "PanTilt"
+        if math.isfinite(value) and not _outside_axis_limits(config, vector, group, field, value):
             coords[axis] = value
     if STRICT_ZERO_PTZ_CHECK and len(coords) == 3 and not any(coords.values()):
         return None
@@ -371,7 +389,7 @@ def sync_onvif_probe(target: str, user: str, password: str, port: int = 80,
         if ptz_profile is not None:
             try:
                 position = cam.create_ptz_service().GetStatus({'ProfileToken': ptz_profile.token}).Position
-                ptz_data = _ptz_coordinates(position)
+                ptz_data = _ptz_coordinates(position, getattr(ptz_profile, "PTZConfiguration", None))
             except OPTIONAL_LOOKUP_ERRORS as e:
                 logger.debug("获取 PTZ 状态失败 (%s)", type(e).__name__)
 

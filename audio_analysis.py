@@ -114,7 +114,11 @@ def sync_detect_audio_candidates(candidates, *, stop_event: Event | None = None)
     attempts = []
     for candidate in candidates:
         started = time.monotonic()
-        if started >= deadline or (stop_event is not None and stop_event.is_set()):
+        if started >= deadline:
+            if attempts:
+                attempts[-1]["deadline_exceeded"] = True
+            break
+        if stop_event is not None and stop_event.is_set():
             break
         pcm = None
         try:
@@ -134,6 +138,7 @@ def sync_detect_audio_candidates(candidates, *, stop_event: Event | None = None)
             "profile_token": candidate["profile_token"],
             "profile_name": candidate["profile_name"],
             "success": pcm is not None,
+            "deadline_exceeded": finished >= deadline,
             "elapsed": finished - started,
         })
         if pcm is None:

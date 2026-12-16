@@ -158,12 +158,17 @@ class Jobs:
         self.active = set()
         self.dropped = 0
         self.failures = 0
+        self.tasks = 0
+        self.successes = 0
+        self.timeouts = 0
+        self.queue_wait = 0.0
+        self.duration = 0.0
 
     def submit(self, key, payload):
         if key in self.active:
             return "pending"
         try:
-            self.queue.put_nowait((key, payload))
+            self.queue.put_nowait((key, payload, time.monotonic()))
         except asyncio.QueueFull:
             self.dropped += 1
             return "queue_full"
@@ -173,16 +178,23 @@ class Jobs:
 
     async def worker(self, run):
         while True:
-            key, payload = await self.queue.get()
+            key, payload, submitted = await self.queue.get()
+            started = time.monotonic()
             try:
-                await run(key, payload)
+                success = await run(key, payload)
             except Exception as exc:  # noqa: BLE001 - one failed job must not retire a worker
                 self.failures += 1
+                success = False
                 logger.warning("后台任务 %s 失败 (%s)", run.__name__, type(exc).__name__)
             finally:
                 self.active.discard(key)
                 self.queue.task_done()
                 del payload
+            # Count completed jobs once. Cancelling a worker at shutdown is not a failure.
+            self.tasks += 1
+            self.successes += int(bool(success))
+            self.queue_wait += started - submitted
+            self.duration += time.monotonic() - started
 
     def drain(self):
         while not self.queue.empty():
@@ -311,12 +323,13 @@ class MediaRuntime:
             self.images.put(key, result["analysis"])
         else:
             self.images.entries.pop(key, None)
+        return result["stream_exists"]
 
     async def _audio(self, key, candidates):
         if self._audio_stop.is_set():
             return
         try:
-            result, _ = await asyncio.get_running_loop().run_in_executor(
+            result, attempts = await asyncio.get_running_loop().run_in_executor(
                 self.audio_pool, self.audio_fn, candidates
             )
         except Exception:
@@ -324,4 +337,7 @@ class MediaRuntime:
             raise
         # Cache failed attempts too, without manufacturing a volume reading.
         if not self._audio_stop.is_set():
+            if attempts and attempts[-1].get("deadline_exceeded"):
+                self.audio_jobs.timeouts += 1
             self.audio.put(key, result or {})
+            return bool(result and result.get("audio_probe_success"))

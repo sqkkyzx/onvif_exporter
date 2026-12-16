@@ -54,6 +54,8 @@ class OnvifPoolTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(HTTPException) as busy:
             await self.probe()
         self.assertEqual(busy.exception.status_code, 503)
+        stats = self.probes.stats
+        self.assertEqual((stats.queue_full, stats.waiting, stats.in_flight), (1, 1, 1))
         with patch.object(main, "sync_onvif_control", return_value="ok") as command:
             self.assertEqual((await self.control())["status"], "success")
             command.assert_called_once()
@@ -63,6 +65,8 @@ class OnvifPoolTests(unittest.IsolatedAsyncioTestCase):
         self.release.set()
         await active
         waiting_call.assert_not_called()
+        self.assertEqual((stats.tasks, stats.in_flight, stats.waiting), (1, 0, 0))
+        self.assertEqual(self.controls.stats.tasks, 1)
 
     async def test_probe_timeout_keeps_slot_until_thread_returns(self):
         with (
@@ -73,6 +77,8 @@ class OnvifPoolTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.started.is_set())
         self.assertEqual(response.status_code, 200)
         self.assertIn(b"probe_success 0.0", response.body)
+        stats = self.probes.stats
+        self.assertEqual((stats.timeouts, stats.in_flight, stats.tasks), (1, 1, 0))
 
         # Timing out while waiting must never submit this operation later.
         expired = Mock()
@@ -81,6 +87,14 @@ class OnvifPoolTests(unittest.IsolatedAsyncioTestCase):
         self.release.set()
         self.assertEqual(await self.probes.run(Mock(return_value="ok"), timeout=1), "ok")
         expired.assert_not_called()
+        self.assertEqual((stats.timeouts, stats.queue_timeouts, stats.in_flight, stats.tasks), (1, 1, 0, 2))
+        self.assertGreaterEqual(stats.duration, 0.1)
+
+    async def test_timeout_from_soap_is_counted_once(self):
+        with self.assertRaises(TimeoutError):
+            await self.probes.run(Mock(side_effect=TimeoutError), timeout=2)
+        stats = self.probes.stats
+        self.assertEqual((stats.timeouts, stats.queue_timeouts, stats.in_flight, stats.tasks), (1, 0, 0, 1))
 
     async def test_cancelled_caller_cannot_free_a_running_control_slot(self):
         active = await self.start_blocked(self.controls)
@@ -115,3 +129,4 @@ class OnvifPoolTests(unittest.IsolatedAsyncioTestCase):
             self.release.set()
             await active
             self.assertEqual(await waiting, 102.0)
+            self.assertAlmostEqual(self.probes.stats.queue_wait, 1.5, places=2)

@@ -32,7 +32,7 @@
 
 ## 升级前必读
 
-本文对应预发布版本 `1.0.0b3`。已发布的 `v1.0.0b2` 镜像不包含以下修复，旧版 Linux x86_64 二进制还缺少 ONVIF WSDL/XSD 文件。请使用对应版本的制品或从当前源码构建。已知限制与后续验收计划见 [1.0.0b3 代码复审](docs/REVIEW-1.0.0b3.md)。
+本文对应预发布版本 `1.0.0b4`。已发布的 `v1.0.0b2` 镜像不包含以下修复，旧版 Linux x86_64 二进制还缺少 ONVIF WSDL/XSD 文件。请使用对应版本的制品或从当前源码构建。历史修复见 [b3 复审记录](docs/REVIEW-1.0.0b3.md)，本轮改动见 [b4 发布说明](docs/releases/v1.0.0b4.md)。
 
 | 变更 | 迁移方法 |
 | --- | --- |
@@ -42,7 +42,7 @@
 | 缺失值和过期值不再填充 | 依赖 `0`、`-1` 或 `-99` 作为测量占位值的仪表盘、告警应改用状态指标。真实的 `0` 会保留，缓存年龄无记录时仍为 `-1`。 |
 | 音频独立刷新 | 改用 `onvif_audio_cache_valid` 和 `onvif_audio_probe_success` 判断音量是否有效。可用 `ENABLE_AUDIO=false` 关闭全部音频工作。 |
 | 多通道 PTZ 选择更严格 | 多源或来源信息不完整的多 Profile 设备必须指定通道才能控制。坐标按轴返回，缺失的轴不补零。 |
-| 告警规则已更新 | 替换旧规则，给需要监测断轨的目标添加 `expect_audio: "true"`。见[告警配置](#告警规则)。 |
+| 告警规则已更新 | 替换旧规则，自定义摄像机任务添加 `onvif_camera: "true"`，需要监测断轨的目标添加 `expect_audio: "true"`。见[告警配置](#告警规则)。 |
 | RTSP 初始地址必须与目标同主机 | 若设备经 NAT、代理或域名访问，请核对设备返回的地址与探测目标。异常的备选音频地址会被跳过。 |
 | 默认关闭逐次探测诊断 | 排障时设置 `EXPORTER_LOG_LEVEL=debug`。HTTP 访问日志仍由 `EXPORTER_ACCESS_LOG` 单独控制。 |
 
@@ -290,6 +290,8 @@ scrape_configs:
 
 示例探测 `http://127.0.0.1:9121/probe?target=192.168.1.3&port=2000&credential=classroom&video_source_token=channel2`。请替换为设备实际的源标识。对同一 IP 的不同通道，需要给抓取任务保留不同的 `channel` 或 `instance` 标签，避免时序混合。
 
+探测按轴读取坐标。设备返回的坐标和有效限位声明在同一坐标空间时，会省略超限的轴，保留其余有效值。限位缺失、上下限无效或空间不匹配时，只检查数值是否有限。
+
 PTZ 优先使用所选视频 Profile 自身的 PTZ 配置。切换到其他 Profile 时，双方必须声明相同的非空视频源，且候选的 Profile token 在整台设备上唯一。只有单个 Profile 或全部 Profile 明确同源、且均未声明 PTZ 配置时，才允许用当前视频 token 尝试兼容访问。多源或来源不完整的多 Profile 设备还必须在控制请求中指定 `profile_token` 或 `video_source_token`。找不到可靠的 PTZ 候选时，控制请求会在发送动作前被拒绝，探测仍保留视频数据。
 
 Events、Imaging、PTZ 等可选服务的地址为空或无效时会跳过该服务。必需的 Media 地址缺失或无效时，探测失败。
@@ -407,6 +409,32 @@ ONVIF 失败时，`/probe` 只返回 `probe_success 0`。成功时按设备能�
 | `onvif_exporter_audio_queue_size` / `onvif_exporter_audio_probing_targets` | 等待和全部在途音频任务数。 |
 | `onvif_exporter_audio_cache_entries` | 当前音频缓存条目数。 |
 
+### 运行监控与容量判断
+
+以下指标在 `/metrics` 上提供，均以 `onvif_exporter_` 开头，无设备、URL 或账号标签。计数器随进程重启清零。
+
+| 指标后缀 | 含义 |
+| --- | --- |
+| `onvif_queue_size` / `onvif_in_flight` | 等待进入探测线程的请求数和仍占用线程的任务数。HTTP 调用方先超时时，线程可能仍在运行。控制线程单独计算，不计入此处。 |
+| `onvif_queue_full_total` / `onvif_queue_timeouts_total` / `onvif_timeouts_total` | 排队被拒、排队超时、执行阶段超时的累计次数。 |
+| `{onvif,cv,audio}_tasks_total` | 已完成的任务数，包括异常结束。每个后台刷新只计一次，不重复计算缓存命中。 |
+| `{onvif,cv,audio}_queue_wait_seconds_total` / `{onvif,cv,audio}_task_duration_seconds_total` | 对已完成任务累计排队等待和执行槽占用秒数。视频执行时长包括随机错峰等待。 |
+| `{cv,audio}_task_successes_total` | 成功取得视频首帧或有效音量的任务次数。 |
+| `audio_task_timeouts_total` | 耗尽整次采样时间预算的音频任务数。单个候选超时后回退成功不会增加该值。 |
+| `cv_cache_capacity` | 每份媒体缓存的条目上限，与 `CV_CACHE_MAX_ENTRIES` 一致。 |
+
+近 10 分钟实际首帧成功率和平均音频排队秒数可分别使用以下 PromQL。无任务完成时省略结果。
+
+```promql
+rate(onvif_exporter_cv_task_successes_total[10m])
+/ (rate(onvif_exporter_cv_tasks_total[10m]) > 0)
+```
+
+```promql
+rate(onvif_exporter_audio_queue_wait_seconds_total[10m])
+/ (rate(onvif_exporter_audio_tasks_total[10m]) > 0)
+```
+
 ## 告警规则
 
 将[完整规则文件](examples/prometheus/onvif.rules.yml)复制到 Prometheus 配置目录，在主配置中加入以下路径。升级时替换原有同名告警，避免重复。仅更新 Exporter 不会自动修改 Prometheus 配置。
@@ -416,11 +444,19 @@ rule_files:
   - onvif.rules.yml
 ```
 
-示例按每 60 秒抓取、每 30 秒评估设计。摄像机任务名使用 `onvif_cameras` 前缀。请按抓取周期调整窗口及最低样本数，并保留区分通道的标签。
+规则每 30 秒评估一次，提供 30 秒和 60 秒抓取的时序用例。按点位保留区分通道的标签。以 `onvif_cameras` 开头的抓取任务自动纳入，可用 `onvif_camera: "false"` 排除。其他任务名应在原有 `relabel_configs` 中加入下面两行，确保 `up` 和探测指标均保留相同的标记。不要只在 `metric_relabel_configs` 中添加。
+
+```yaml
+- target_label: onvif_camera
+  replacement: "true"
+```
+
+使用 `file_sd_configs` 时可以沿用原来的坐标源标签名，将它们依次映射到 `__param_expected_pan`、`__param_expected_tilt` 和 `__param_expected_zoom`，并设置 `regex: "(.+)"` 以忽略空值。抓取间隔 30 秒、超时 20 秒的网络若经常出现连接或读取超时，可先试探测总时限 16 秒、连接 4 秒、读取 5 秒，结合等待队列和超时计数评估效果。
 
 - **音频**。有有效音量且持续 15 分钟接近静音时触发 `OnvifAudioSilent`。设置 `expect_audio: "true"` 后，还会监测采样失败、音频指标缺失和缓存覆盖率。普通断轨约 5 分钟触发 `OnvifAudioProbeFailed`。此前持续静音的点位可以在连续两次抓取都失败后接续告警。关闭采样或状态指标缺失 5 分钟会触发 `OnvifAudioMetricsMissing`。不设标签时仅检查已有音量，设为 `"false"` 时也跳过静音告警。
 - **PTZ**。偏离告警只比较配置了期望值的轴，零值有效。缺少要求的轴时，`OnvifPtzUnsupportedOrFailed` 等待 10 分钟后触发。需要三轴齐全但不检查具体位置时可以设置 `expect_ptz: "true"`。
-- **缓存与画面**。规则取最近 150 秒内的最新有效值，容许中间一次抓取缺样。收到健康测量时立即按新值判断。10 分钟内反复过期且有效率低于 80% 时另有覆盖率告警。Exporter 始终遵守 TTL，不会把已过期的值作为新测量返回。
+- **缓存与画面**。规则取最近 150 秒内的最新有效值，容许短暂缺样，黑屏期间抑制同一目标的次要画质告警。收到健康测量时立即按新值判断。10 分钟内反复过期且有效率低于 80% 时另有覆盖率告警。Exporter 始终遵守 TTL，不会把已过期的值作为新测量返回。
+- **采集器**。视频或音频队列持续达到 80% 或反复拒绝刷新、ONVIF 排队或探测反复超时、音频任务反复超时都会告警。缓存容量采用实际配置上限。
 
 可在项目根目录用 [promtool 用例](examples/prometheus/onvif.test.yml)复核静音转断轨、缓存交替过期、PTZ 部分坐标和恢复时序。
 

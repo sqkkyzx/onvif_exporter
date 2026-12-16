@@ -5,6 +5,7 @@ import time
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from dataclasses import dataclass
 from functools import partial
 
 from onvif import ONVIFCamera, ONVIFError
@@ -18,6 +19,18 @@ class OnvifBusy(Exception):
     """The operation could not start within the local capacity or time limit."""
 
 
+@dataclass
+class OnvifStats:
+    waiting: int = 0
+    in_flight: int = 0
+    queue_full: int = 0
+    queue_timeouts: int = 0
+    timeouts: int = 0
+    tasks: int = 0
+    queue_wait: float = 0.0
+    duration: float = 0.0
+
+
 class OnvifPool:
     """Keep waiting requests out of the executor's unbounded work queue."""
 
@@ -25,26 +38,32 @@ class OnvifPool:
         self._executor = ThreadPoolExecutor(max_workers=workers)
         self._slots = asyncio.BoundedSemaphore(workers)
         self._max_waiting = max_waiting
-        self._waiting = 0
+        self.stats = OnvifStats()
 
     async def run(self, function, *args, timeout: float):
-        if self._slots.locked() and self._waiting >= self._max_waiting:
+        stats = self.stats
+        if self._slots.locked() and stats.waiting >= self._max_waiting:
+            stats.queue_full += 1
             raise OnvifBusy("ONVIF 队列已满")
 
         loop = asyncio.get_running_loop()
         expires = loop.time() + timeout
-        deadline = time.monotonic() + timeout
-        self._waiting += 1
+        submitted = time.monotonic()
+        deadline = submitted + timeout
+        stats.waiting += 1
         try:
             async with asyncio.timeout_at(expires):
                 await self._slots.acquire()
         except TimeoutError as exc:
+            stats.queue_timeouts += 1
             raise OnvifBusy("ONVIF 排队超时") from exc
         finally:
-            self._waiting -= 1
+            stats.waiting -= 1
 
         try:
-            if time.monotonic() >= deadline:
+            started = time.monotonic()
+            if started >= deadline:
+                stats.queue_timeouts += 1
                 raise OnvifBusy("ONVIF 排队超时")
             call = partial(function, *args, deadline=deadline)
             work = loop.run_in_executor(self._executor, call)
@@ -54,11 +73,24 @@ class OnvifPool:
 
         # Cancelling an HTTP handler cannot stop a running synchronous request.
         # Keep the slot reserved until the worker really finishes, even on timeout.
-        work.add_done_callback(self._finished)
-        async with asyncio.timeout_at(expires):
-            return await asyncio.shield(work)
+        stats.in_flight += 1
+        try:
+            async with asyncio.timeout_at(expires):
+                return await asyncio.shield(work)
+        except TimeoutError:
+            stats.timeouts += 1
+            raise
+        finally:
+            if work.done():
+                self._finished(submitted, started, work)
+            else:
+                work.add_done_callback(partial(self._finished, submitted, started))
 
-    def _finished(self, work):
+    def _finished(self, submitted, started, work):
+        self.stats.in_flight -= 1
+        self.stats.tasks += 1
+        self.stats.queue_wait += started - submitted
+        self.stats.duration += time.monotonic() - started
         self._slots.release()
         if not work.cancelled():
             work.exception()  # Consume late failures after the HTTP caller has left.

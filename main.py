@@ -10,8 +10,9 @@ from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
+from prometheus_client import CONTENT_TYPE_LATEST
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, SecretStr
 
 from access_policy import AccessPolicy, RedactingFilter
@@ -239,7 +240,8 @@ def collect_media(target, port, user, password, credential, result):
     return media.snapshot(key, auth_uri, candidates)
 
 
-@app.get("/probe", dependencies=[Depends(verify_auth)])
+@app.get("/probe", dependencies=[Depends(verify_auth)], response_class=PlainTextResponse,
+         openapi_extra=None if policy.auth_enabled else {"security": [{}]})
 async def probe(
     target: str,
     user: str | None = None,
@@ -265,7 +267,7 @@ async def probe(
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except Exception as exc:  # noqa: BLE001 - isolate vendor errors and keep credentials out of ASGI tracebacks
         logger.warning("[%s] ONVIF 探测失败 (%s)", target, type(exc).__name__)
-        return Response(render_probe(), media_type="text/plain")
+        return Response(render_probe(), media_type=CONTENT_TYPE_LATEST)
 
     elapsed = time.monotonic() - started
     try:
@@ -284,7 +286,7 @@ async def probe(
         "probe target=%s port=%d total=%.3fs onvif=%.3fs video=%s audio=%s",
         target, port, time.monotonic() - started, elapsed, snapshot.video_state, snapshot.audio_state,
     )
-    return Response(body, media_type="text/plain")
+    return Response(body, media_type=CONTENT_TYPE_LATEST)
 
 
 class ControlRequest(BaseModel):
@@ -338,61 +340,84 @@ async def control_ptz(command: ControlRequest):
         raise HTTPException(status_code=500, detail="控制指令执行失败") from exc
 
 
-@app.get("/metrics", dependencies=[Depends(verify_auth)])
+@app.get("/metrics", dependencies=[Depends(verify_auth)], response_class=PlainTextResponse,
+         openapi_extra=None if policy.auth_enabled else {"security": [{}]})
 async def metrics():
     """Exporter 自身状态监控"""
     pool, video, audio = media.video_pool, media.video_jobs, media.audio_jobs
-    body = (
-        f"# {APP_NAME} v{APP_VERSION} Core is running.\n"
-        f"onvif_exporter_cv_worker_count {CV_WORKER_COUNT}\n"
-        f"onvif_exporter_cv_worker_task_limit {CV_WORKER_TASK_LIMIT}\n"
-        f"onvif_exporter_cv_worker_slots {CV_WORKER_SLOT_COUNT}\n"
-        f"onvif_exporter_onvif_max_concurrency {ONVIF_MAX_CONCURRENCY}\n"
-        f"onvif_exporter_onvif_queue_capacity {ONVIF_QUEUE_MAXSIZE}\n"
-        f"onvif_exporter_onvif_timeout_seconds {ONVIF_TIMEOUT_SECONDS}\n"
-        f"onvif_exporter_onvif_connect_timeout_seconds {ONVIF_CONNECT_TIMEOUT_SECONDS}\n"
-        f"onvif_exporter_onvif_read_timeout_seconds {ONVIF_READ_TIMEOUT_SECONDS}\n"
-        f"onvif_exporter_cv_queue_capacity {CV_QUEUE_MAXSIZE}\n"
-        f"onvif_exporter_cv_task_timeout_seconds {CV_TASK_TIMEOUT_SECONDS}\n"
-        f"onvif_exporter_cv_task_timeouts_total {pool.timeouts}\n"
-        f"onvif_exporter_audio_task_timeout_seconds {AUDIO_TASK_TIMEOUT_SECONDS}\n"
-        f"onvif_exporter_cap_prop_buffersize {CAP_PROP_BUFFERSIZE}\n"
-        f"onvif_exporter_cv_open_attempts {CV_OPEN_ATTEMPTS}\n"
-        f"onvif_exporter_cv_open_retry_delay_seconds {CV_OPEN_RETRY_DELAY_SECONDS}\n"
-        f"onvif_exporter_cv_open_timeout_msec {CV_OPEN_TIMEOUT_MSEC}\n"
-        f"onvif_exporter_cv_read_timeout_msec {CV_READ_TIMEOUT_MSEC}\n"
-        f"onvif_exporter_cv_read_attempts {CV_READ_ATTEMPTS}\n"
-        f"onvif_exporter_cv_read_retry_delay_seconds {CV_READ_RETRY_DELAY_SECONDS}\n"
-        f"onvif_exporter_prefer_h264_stream {1 if PREFER_H264_STREAM else 0}\n"
-        f"onvif_exporter_enable_brightness {1 if ENABLE_BRIGHTNESS else 0}\n"
-        f"onvif_exporter_enable_contrast {1 if ENABLE_CONTRAST else 0}\n"
-        f"onvif_exporter_enable_color_temperature {1 if ENABLE_COLOR_TEMPERATURE else 0}\n"
-        f"onvif_exporter_enable_saturation {1 if ENABLE_SATURATION else 0}\n"
-        f"onvif_exporter_enable_sharpness {1 if ENABLE_SHARPNESS else 0}\n"
-        f"onvif_exporter_enable_audio {int(ENABLE_AUDIO)}\n"
-        f"onvif_exporter_enable_vad {int(ENABLE_AUDIO and ENABLE_VAD)}\n"
-        f"onvif_exporter_vad_aggressiveness {VAD_AGGRESSIVENESS}\n"
-        f"onvif_exporter_vad_min_voiced_ratio {VAD_MIN_VOICED_RATIO}\n"
-        f"onvif_exporter_stream_cache_ttl_seconds {STREAM_CACHE_TTL}\n"
-        f"onvif_exporter_analysis_cache_ttl_seconds {ANALYSIS_CACHE_TTL}\n"
-        f"onvif_exporter_cv_cache_entries {len(media.images.entries)}\n"
-        f"onvif_exporter_cv_stream_cache_entries {len(media.streams.entries)}\n"
-        f"onvif_exporter_cv_analysis_cache_entries {len(media.images.entries)}\n"
-        f"onvif_exporter_cv_queue_size {video.queue.qsize()}\n"
-        f"onvif_exporter_cv_probing_targets {len(video.active)}\n"
-        f"onvif_exporter_cv_pool_failures_total {pool.failures}\n"
-        f"onvif_exporter_cv_pool_restarts_total {pool.restarts}\n"
-        f"onvif_exporter_cv_queue_full_total {video.dropped}\n"
-        f"onvif_exporter_cv_worker_errors_total {video.failures}\n"
-        f"onvif_exporter_audio_worker_count {media.audio_workers}\n"
-        f"onvif_exporter_audio_queue_capacity {AUDIO_QUEUE_MAXSIZE if ENABLE_AUDIO else 0}\n"
-        f"onvif_exporter_audio_queue_size {audio.queue.qsize()}\n"
-        f"onvif_exporter_audio_probing_targets {len(audio.active)}\n"
-        f"onvif_exporter_audio_queue_full_total {audio.dropped}\n"
-        f"onvif_exporter_audio_worker_errors_total {audio.failures}\n"
-        f"onvif_exporter_audio_cache_entries {len(media.audio.entries)}\n"
-    )
-    return Response(body, media_type="text/plain")
+    probes = thread_pool.stats
+    samples = {
+        "cv_worker_count": CV_WORKER_COUNT,
+        "cv_worker_task_limit": CV_WORKER_TASK_LIMIT,
+        "cv_worker_slots": CV_WORKER_SLOT_COUNT,
+        "onvif_max_concurrency": ONVIF_MAX_CONCURRENCY,
+        "onvif_queue_capacity": ONVIF_QUEUE_MAXSIZE,
+        "onvif_timeout_seconds": ONVIF_TIMEOUT_SECONDS,
+        "onvif_connect_timeout_seconds": ONVIF_CONNECT_TIMEOUT_SECONDS,
+        "onvif_read_timeout_seconds": ONVIF_READ_TIMEOUT_SECONDS,
+        "cv_queue_capacity": CV_QUEUE_MAXSIZE,
+        "cv_task_timeout_seconds": CV_TASK_TIMEOUT_SECONDS,
+        "cv_task_timeouts_total": pool.timeouts,
+        "audio_task_timeout_seconds": AUDIO_TASK_TIMEOUT_SECONDS,
+        "cap_prop_buffersize": CAP_PROP_BUFFERSIZE,
+        "cv_open_attempts": CV_OPEN_ATTEMPTS,
+        "cv_open_retry_delay_seconds": CV_OPEN_RETRY_DELAY_SECONDS,
+        "cv_open_timeout_msec": CV_OPEN_TIMEOUT_MSEC,
+        "cv_read_timeout_msec": CV_READ_TIMEOUT_MSEC,
+        "cv_read_attempts": CV_READ_ATTEMPTS,
+        "cv_read_retry_delay_seconds": CV_READ_RETRY_DELAY_SECONDS,
+        "prefer_h264_stream": 1 if PREFER_H264_STREAM else 0,
+        "enable_brightness": 1 if ENABLE_BRIGHTNESS else 0,
+        "enable_contrast": 1 if ENABLE_CONTRAST else 0,
+        "enable_color_temperature": 1 if ENABLE_COLOR_TEMPERATURE else 0,
+        "enable_saturation": 1 if ENABLE_SATURATION else 0,
+        "enable_sharpness": 1 if ENABLE_SHARPNESS else 0,
+        "enable_audio": int(ENABLE_AUDIO),
+        "enable_vad": int(ENABLE_AUDIO and ENABLE_VAD),
+        "vad_aggressiveness": VAD_AGGRESSIVENESS,
+        "vad_min_voiced_ratio": VAD_MIN_VOICED_RATIO,
+        "stream_cache_ttl_seconds": STREAM_CACHE_TTL,
+        "analysis_cache_ttl_seconds": ANALYSIS_CACHE_TTL,
+        "cv_cache_entries": len(media.images.entries),
+        "cv_stream_cache_entries": len(media.streams.entries),
+        "cv_analysis_cache_entries": len(media.images.entries),
+        "cv_queue_size": video.queue.qsize(),
+        "cv_probing_targets": len(video.active),
+        "cv_pool_failures_total": pool.failures,
+        "cv_pool_restarts_total": pool.restarts,
+        "cv_queue_full_total": video.dropped,
+        "cv_worker_errors_total": video.failures,
+        "audio_worker_count": media.audio_workers,
+        "audio_queue_capacity": AUDIO_QUEUE_MAXSIZE if ENABLE_AUDIO else 0,
+        "audio_queue_size": audio.queue.qsize(),
+        "audio_probing_targets": len(audio.active),
+        "audio_queue_full_total": audio.dropped,
+        "audio_worker_errors_total": audio.failures,
+        "audio_cache_entries": len(media.audio.entries),
+        "onvif_queue_size": probes.waiting,
+        "onvif_in_flight": probes.in_flight,
+        "onvif_queue_full_total": probes.queue_full,
+        "onvif_queue_timeouts_total": probes.queue_timeouts,
+        "onvif_timeouts_total": probes.timeouts,
+        "onvif_tasks_total": probes.tasks,
+        "onvif_queue_wait_seconds_total": probes.queue_wait,
+        "onvif_task_duration_seconds_total": probes.duration,
+        "cv_cache_capacity": media.streams.limit,
+        "audio_task_timeouts_total": audio.timeouts,
+    }
+    for prefix, jobs in (("cv", video), ("audio", audio)):
+        samples[f"{prefix}_tasks_total"] = jobs.tasks
+        samples[f"{prefix}_task_successes_total"] = jobs.successes
+        samples[f"{prefix}_queue_wait_seconds_total"] = jobs.queue_wait
+        samples[f"{prefix}_task_duration_seconds_total"] = jobs.duration
+
+    lines = [f"# {APP_NAME} v{APP_VERSION} Core is running."]
+    for suffix, value in samples.items():
+        name = f"onvif_exporter_{suffix}"
+        kind = "counter" if suffix.endswith("_total") else "gauge"
+        lines.extend((f"# TYPE {name} {kind}", f"{name} {value}"))
+    body = "\n".join(lines) + "\n"
+    return Response(body, media_type=CONTENT_TYPE_LATEST)
 
 
 def main():
