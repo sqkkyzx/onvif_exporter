@@ -1,0 +1,590 @@
+rule_files:
+  - onvif.rules.yml
+evaluation_interval: 30s
+
+# 按实际抓取间隔输入样本。stale 表示该次成功抓取时指标已省略。
+# 检查规则引擎生成的 ALERTS，以便同时发现缺报和未预期的告警。
+tests:
+  - name: 画面故障和静音跨过单次过期，健康样本立即解除，覆盖率随后恢复
+    interval: 1m
+    input_series:
+      - series: 'probe_success{job="onvif_cameras",instance="media",expect_audio="true"}'
+        values: '1x31'
+      - series: 'onvif_video_stream_cache_valid{job="onvif_cameras",instance="media",expect_audio="true"}'
+        values: '1x4 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1x10'
+      - series: 'onvif_video_analysis_cache_valid{job="onvif_cameras",instance="media",expect_audio="true"}'
+        values: '1x4 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1x10'
+      - series: 'onvif_video_stream_exists{job="onvif_cameras",instance="media",expect_audio="true"}'
+        values: '1x4 1 stale 1 stale 1 stale 1 stale 1 stale 1 stale 1 stale 1 stale 1x10'
+      - series: 'onvif_video_is_black_screen{job="onvif_cameras",instance="media",expect_audio="true"}'
+        values: '0x4 1 stale 1 stale 1 stale 1 stale 1 stale 1 stale 1 stale 1 stale 0x10'
+      - series: 'onvif_video_cv_brightness{job="onvif_cameras",instance="media",expect_audio="true"}'
+        values: '60x4 0 stale 0 stale 0 stale 0 stale 0 stale 0 stale 0 stale 0 stale 60x10'
+      - series: 'onvif_video_cv_contrast{job="onvif_cameras",instance="media",expect_audio="true"}'
+        values: '30x4 0 stale 0 stale 0 stale 0 stale 0 stale 0 stale 0 stale 0 stale 30x10'
+      - series: 'onvif_video_cv_sharpness{job="onvif_cameras",instance="media",expect_audio="true"}'
+        values: '100x4 2 stale 2 stale 2 stale 2 stale 2 stale 2 stale 2 stale 2 stale 100x10'
+      - series: 'onvif_video_cv_red_blue_ratio{job="onvif_cameras",instance="media",expect_audio="true"}'
+        values: '1x4 2 stale 2 stale 2 stale 2 stale 2 stale 2 stale 2 stale 2 stale 1x10'
+      - series: 'onvif_audio_cache_valid{job="onvif_cameras",instance="media",expect_audio="true"}'
+        values: '1x4 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1x10'
+      - series: 'onvif_audio_probe_success{job="onvif_cameras",instance="media",expect_audio="true"}'
+        values: '1x4 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1x10'
+      - series: 'onvif_audio_mean_volume_db{job="onvif_cameras",instance="media",expect_audio="true"}'
+        values: '-25x4 -91 stale -91 stale -91 stale -91 stale -91 stale -91 stale -91 stale -91 stale -25x10'
+    promql_expr_test:
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 4m
+        exp_samples: []
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 20m
+        exp_samples:
+          - labels: '{instance="media",alertname="OnvifVideoBlackScreen"}'
+            value: 1
+          - labels: '{instance="media",alertname="OnvifVideoTooDark"}'
+            value: 1
+          - labels: '{instance="media",alertname="OnvifVideoLowContrast"}'
+            value: 1
+          - labels: '{instance="media",alertname="OnvifVideoLowSharpness"}'
+            value: 1
+          - labels: '{instance="media",alertname="OnvifVideoColorCast"}'
+            value: 1
+          - labels: '{instance="media",alertname="OnvifAudioSilent"}'
+            value: 1
+          - labels: '{instance="media",alertname="OnvifAudioCacheLowCoverage"}'
+            value: 1
+          - labels: '{instance="media",alertname="OnvifVideoStreamCacheLowCoverage"}'
+            value: 1
+          - labels: '{instance="media",alertname="OnvifVideoAnalysisCacheLowCoverage"}'
+            value: 1
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing",alertname!~".*LowCoverage"})'
+        eval_time: 21m
+        exp_samples: []
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 31m
+        exp_samples: []
+
+  - name: 同一设备分通道检测 RTSP 失败，仅在至少五份读数后判断覆盖率
+    interval: 1m
+    input_series:
+      - series: 'probe_success{job="onvif_cameras",instance="channels",channel="A"}'
+        values: '1x16'
+      - series: 'onvif_video_stream_cache_valid{job="onvif_cameras",instance="channels",channel="A"}'
+        values: '1 0 1 0 1 0 1 0 1x8'
+      - series: 'onvif_video_stream_exists{job="onvif_cameras",instance="channels",channel="A"}'
+        values: '0 stale 0 stale 0 stale 0 stale 1x8'
+      - series: 'probe_success{job="onvif_cameras",instance="channels",channel="B"}'
+        values: '1x16'
+      - series: 'onvif_video_stream_cache_valid{job="onvif_cameras",instance="channels",channel="B"}'
+        values: '1x16'
+      - series: 'onvif_video_stream_exists{job="onvif_cameras",instance="channels",channel="B"}'
+        values: '1x16'
+    promql_expr_test:
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 3m
+        exp_samples: []
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="pending",alertname=~".*LowCoverage"})'
+        eval_time: 3m
+        exp_samples: []
+      - expr: 'count by (instance, alertname, channel) (ALERTS{alertstate="firing"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{instance="channels",alertname="OnvifVideoStreamFailed",channel="A"}'
+            value: 1
+      - expr: 'count by (instance, alertname, channel) (ALERTS{alertstate="firing"})'
+        eval_time: 7m
+        exp_samples:
+          - labels: '{instance="channels",alertname="OnvifVideoStreamFailed",channel="A"}'
+            value: 1
+          - labels: '{instance="channels",alertname="OnvifVideoStreamCacheLowCoverage",channel="A"}'
+            value: 1
+      - expr: 'count by (instance, alertname, channel) (ALERTS{alertstate="firing"})'
+        eval_time: 8m
+        exp_samples:
+          - labels: '{instance="channels",alertname="OnvifVideoStreamCacheLowCoverage",channel="A"}'
+            value: 1
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 16m
+        exp_samples: []
+
+  - name: 单次异常和冷启动不报警，长期无读数仅报告相关缓存过期
+    interval: 1m
+    input_series:
+      - series: 'probe_success{job="onvif_cameras",instance="single"}'
+        values: '1x18'
+      - series: 'onvif_video_analysis_cache_valid{job="onvif_cameras",instance="single"}'
+        values: '1 0x17'
+      - series: 'onvif_video_is_black_screen{job="onvif_cameras",instance="single"}'
+        values: '1 stale'
+      - series: 'onvif_audio_probe_success{job="onvif_cameras",instance="single"}'
+        values: '1 0x17'
+      - series: 'onvif_audio_mean_volume_db{job="onvif_cameras",instance="single"}'
+        values: '-91 stale'
+      - series: 'onvif_audio_cache_valid{job="onvif_cameras",instance="single"}'
+        values: '1 0x17'
+      - series: 'probe_success{job="onvif_cameras",instance="loss"}'
+        values: '1x18'
+      - series: 'onvif_video_stream_exists{job="onvif_cameras",instance="loss"}'
+        values: '0 stale'
+      - series: 'onvif_video_stream_cache_valid{job="onvif_cameras",instance="loss"}'
+        values: '1 0x17'
+      - series: 'probe_success{job="onvif_cameras",instance="warming",expect_audio="true"}'
+        values: '1x18'
+      - series: 'onvif_audio_probe_success{job="onvif_cameras",instance="warming",expect_audio="true"}'
+        values: '0x3 1x14'
+      - series: 'onvif_audio_cache_valid{job="onvif_cameras",instance="warming",expect_audio="true"}'
+        values: '0x3 1x14'
+      - series: 'onvif_audio_mean_volume_db{job="onvif_cameras",instance="warming",expect_audio="true"}'
+        values: '_ _ _ _ -18x14'
+    promql_expr_test:
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 2m
+        exp_samples: []
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="pending",alertname!~".*CacheStale"})'
+        eval_time: 3m
+        exp_samples: []
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 5m
+        exp_samples: []
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 18m
+        exp_samples:
+          - labels: '{instance="loss",alertname="OnvifVideoStreamCacheStale"}'
+            value: 1
+
+  - name: 持续静音后断轨，采样失败接替告警，恢复有声后立即解除
+    interval: 1m
+    input_series:
+      - series: 'probe_success{job="onvif_cameras",instance="mic",expect_audio="true"}'
+        values: '1x23'
+      - series: 'onvif_audio_probe_success{job="onvif_cameras",instance="mic",expect_audio="true"}'
+        values: '1x15 0x6 1'
+      - series: 'onvif_audio_cache_valid{job="onvif_cameras",instance="mic",expect_audio="true"}'
+        values: '1x23'
+      - series: 'onvif_audio_mean_volume_db{job="onvif_cameras",instance="mic",expect_audio="true"}'
+        values: '-91x15 stale _ _ _ _ _ _ -20'
+    promql_expr_test:
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 14m
+        exp_samples: []
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 15m
+        exp_samples:
+          - labels: '{instance="mic",alertname="OnvifAudioSilent"}'
+            value: 1
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 16m
+        exp_samples:
+          - labels: '{instance="mic",alertname="OnvifAudioSilent"}'
+            value: 1
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 16m30s
+        exp_samples:
+          - labels: '{instance="mic",alertname="OnvifAudioSilent"}'
+            value: 1
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 17m
+        exp_samples:
+          - labels: '{instance="mic",alertname="OnvifAudioSilent"}'
+            value: 1
+          - labels: '{instance="mic",alertname="OnvifAudioProbeFailed"}'
+            value: 1
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 17m30s
+        exp_samples:
+          - labels: '{instance="mic",alertname="OnvifAudioProbeFailed"}'
+            value: 1
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 22m
+        exp_samples:
+          - labels: '{instance="mic",alertname="OnvifAudioProbeFailed"}'
+            value: 1
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 23m
+        exp_samples: []
+
+  - name: 静音期间单次采样失败不重置告警，旧配置和显式关闭分别处理
+    interval: 1m
+    input_series:
+      - series: 'probe_success{job="onvif_cameras",instance="required",expect_audio="true"}'
+        values: '1x17'
+      - series: 'onvif_audio_probe_success{job="onvif_cameras",instance="required",expect_audio="true"}'
+        values: '1x3 0 1x3 0 1x3 0 1x2'
+      - series: 'onvif_audio_cache_valid{job="onvif_cameras",instance="required",expect_audio="true"}'
+        values: '1x17'
+      - series: 'onvif_audio_mean_volume_db{job="onvif_cameras",instance="required",expect_audio="true"}'
+        values: '-93x3 stale -93x3 stale -93x3 stale -93 -93 -32'
+      - series: 'probe_success{job="onvif_cameras",instance="legacy"}'
+        values: '1x17'
+      - series: 'onvif_audio_probe_success{job="onvif_cameras",instance="legacy"}'
+        values: '1x3 0 1x3 0 1x3 0 1x2'
+      - series: 'onvif_audio_cache_valid{job="onvif_cameras",instance="legacy"}'
+        values: '1x17'
+      - series: 'onvif_audio_mean_volume_db{job="onvif_cameras",instance="legacy"}'
+        values: '-93x3 stale -93x3 stale -93x3 stale -93 -93 -32'
+      - series: 'probe_success{job="onvif_cameras",instance="optout",expect_audio="false"}'
+        values: '1x17'
+      - series: 'onvif_audio_probe_success{job="onvif_cameras",instance="optout",expect_audio="false"}'
+        values: '1x3 0 1x3 0 1x3 0 1x2'
+      - series: 'onvif_audio_cache_valid{job="onvif_cameras",instance="optout",expect_audio="false"}'
+        values: '1x17'
+      - series: 'onvif_audio_mean_volume_db{job="onvif_cameras",instance="optout",expect_audio="false"}'
+        values: '-93x3 stale -93x3 stale -93x3 stale -93 -93 -32'
+    promql_expr_test:
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 5m
+        exp_samples: []
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 14m
+        exp_samples: []
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 15m
+        exp_samples:
+          - labels: '{instance="required",alertname="OnvifAudioSilent"}'
+            value: 1
+          - labels: '{instance="legacy",alertname="OnvifAudioSilent"}'
+            value: 1
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 17m
+        exp_samples: []
+
+  - name: 仅要求音频的目标报告采样失败、禁用或缺失，恢复立即解除
+    interval: 1m
+    input_series:
+      - series: 'probe_success{job="onvif_cameras",instance="unavailable",expect_audio="true"}'
+        values: '1x12'
+      - series: 'onvif_audio_probe_success{job="onvif_cameras",instance="unavailable",expect_audio="true"}'
+        values: '1x2 0x7 1x1'
+      - series: 'onvif_audio_cache_valid{job="onvif_cameras",instance="unavailable",expect_audio="true"}'
+        values: '1x5 0x4 1x1'
+      - series: 'onvif_audio_mean_volume_db{job="onvif_cameras",instance="unavailable",expect_audio="true"}'
+        values: '-12x2 stale _ _ _ _ _ _ _ -29 -29'
+      - series: 'probe_success{job="onvif_cameras",instance="disabled",expect_audio="true"}'
+        values: '1x12'
+      - series: 'onvif_audio_probe_success{job="onvif_cameras",instance="disabled",expect_audio="true"}'
+        values: '_ _ _ _ _ _ _ _ _ _ _ 1 1'
+      - series: 'onvif_audio_cache_valid{job="onvif_cameras",instance="disabled",expect_audio="true"}'
+        values: '_ _ _ _ _ _ _ _ _ _ _ 1 1'
+      - series: 'onvif_audio_mean_volume_db{job="onvif_cameras",instance="disabled",expect_audio="true"}'
+        values: '_ _ _ _ _ _ _ _ _ _ _ -29 -29'
+      - series: 'probe_success{job="onvif_cameras",instance="partial",expect_audio="true"}'
+        values: '1x12'
+      - series: 'onvif_audio_probe_success{job="onvif_cameras",instance="partial",expect_audio="true"}'
+        values: '0x10 1 1'
+      - series: 'onvif_audio_cache_valid{job="onvif_cameras",instance="partial",expect_audio="true"}'
+        values: '_ _ _ _ _ _ _ _ _ _ _ 1 1'
+      - series: 'probe_success{job="onvif_cameras",instance="optional"}'
+        values: '1x12'
+      - series: 'onvif_audio_probe_success{job="onvif_cameras",instance="optional"}'
+        values: '0x12'
+      - series: 'onvif_audio_cache_valid{job="onvif_cameras",instance="optional"}'
+        values: '1x12'
+      - series: 'probe_success{job="onvif_cameras",instance="fixed",expect_audio="false"}'
+        values: '1x12'
+      - series: 'probe_success{job="onvif_cameras",instance="legacy"}'
+        values: '1x12'
+    promql_expr_test:
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 4m
+        exp_samples: []
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{instance="disabled",alertname="OnvifAudioMetricsMissing"}'
+            value: 1
+          - labels: '{instance="partial",alertname="OnvifAudioMetricsMissing"}'
+            value: 1
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 7m
+        exp_samples:
+          - labels: '{instance="disabled",alertname="OnvifAudioMetricsMissing"}'
+            value: 1
+          - labels: '{instance="partial",alertname="OnvifAudioMetricsMissing"}'
+            value: 1
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 8m
+        exp_samples:
+          - labels: '{instance="disabled",alertname="OnvifAudioMetricsMissing"}'
+            value: 1
+          - labels: '{instance="partial",alertname="OnvifAudioMetricsMissing"}'
+            value: 1
+          - labels: '{instance="unavailable",alertname="OnvifAudioProbeFailed"}'
+            value: 1
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{instance="disabled",alertname="OnvifAudioMetricsMissing"}'
+            value: 1
+          - labels: '{instance="partial",alertname="OnvifAudioMetricsMissing"}'
+            value: 1
+          - labels: '{instance="unavailable",alertname="OnvifAudioProbeFailed"}'
+            value: 1
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 11m
+        exp_samples: []
+
+  - name: ONVIF 离线或抓取失败时只报告对应问题
+    interval: 1m
+    input_series:
+      - series: 'probe_success{job="onvif_cameras",instance="cam",expect_ptz="true",expect_audio="true"}'
+        values: '1x6 0x5'
+      - series: 'onvif_video_analysis_cache_valid{job="onvif_cameras",instance="cam",expect_ptz="true",expect_audio="true"}'
+        values: '1x6 stale'
+      - series: 'onvif_video_is_black_screen{job="onvif_cameras",instance="cam",expect_ptz="true",expect_audio="true"}'
+        values: '1x6 stale'
+      - series: 'onvif_audio_probe_success{job="onvif_cameras",instance="cam",expect_ptz="true",expect_audio="true"}'
+        values: '1x6 stale'
+      - series: 'onvif_audio_cache_valid{job="onvif_cameras",instance="cam",expect_ptz="true",expect_audio="true"}'
+        values: '1x6 stale'
+      - series: 'onvif_audio_mean_volume_db{job="onvif_cameras",instance="cam",expect_ptz="true",expect_audio="true"}'
+        values: '-24x6 stale'
+      - series: 'up{job="onvif_cameras",instance="exportdown",expect_audio="true"}'
+        values: '0x12'
+    promql_expr_test:
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 3m
+        exp_samples:
+          - labels: '{instance="exportdown",alertname="OnvifCameraProbeMissing"}'
+            value: 1
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{instance="exportdown",alertname="OnvifCameraProbeMissing"}'
+            value: 1
+          - labels: '{instance="cam",alertname="OnvifVideoBlackScreen"}'
+            value: 1
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 7m
+        exp_samples:
+          - labels: '{instance="exportdown",alertname="OnvifCameraProbeMissing"}'
+            value: 1
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 12m
+        exp_samples:
+          - labels: '{instance="exportdown",alertname="OnvifCameraProbeMissing"}'
+            value: 1
+          - labels: '{instance="cam",alertname="OnvifCameraProbeFailed"}'
+            value: 1
+
+  - name: PTZ 检查所有必需轴、单项零值期望和偏离，固定机与非必需轴不误报
+    interval: 1m
+    input_series:
+      - series: 'probe_success{job="onvif_cameras",instance="none",expect_ptz="true"}'
+        values: '1x11'
+      - series: 'onvif_ptz_supported{job="onvif_cameras",instance="none",expect_ptz="true"}'
+        values: '0x10 1'
+      - series: 'onvif_ptz_pan{job="onvif_cameras",instance="none",expect_ptz="true"}'
+        values: '_ _ _ _ _ _ _ _ _ _ _ 0'
+      - series: 'onvif_ptz_tilt{job="onvif_cameras",instance="none",expect_ptz="true"}'
+        values: '_ _ _ _ _ _ _ _ _ _ _ 0'
+      - series: 'onvif_ptz_zoom{job="onvif_cameras",instance="none",expect_ptz="true"}'
+        values: '_ _ _ _ _ _ _ _ _ _ _ 0'
+      - series: 'probe_success{job="onvif_cameras",instance="partial",expect_ptz="true"}'
+        values: '1x11'
+      - series: 'onvif_ptz_supported{job="onvif_cameras",instance="partial",expect_ptz="true"}'
+        values: '1x11'
+      - series: 'onvif_ptz_pan{job="onvif_cameras",instance="partial",expect_ptz="true"}'
+        values: '0x11'
+      - series: 'onvif_ptz_tilt{job="onvif_cameras",instance="partial",expect_ptz="true"}'
+        values: '0x11'
+      - series: 'onvif_ptz_zoom{job="onvif_cameras",instance="partial",expect_ptz="true"}'
+        values: '_ _ _ _ _ _ _ _ _ _ _ 0'
+      - series: 'probe_success{job="onvif_cameras",instance="axis"}'
+        values: '1x11'
+      - series: 'onvif_ptz_supported{job="onvif_cameras",instance="axis"}'
+        values: '1x11'
+      - series: 'onvif_ptz_expected_zoom{job="onvif_cameras",instance="axis"}'
+        values: '0x11'
+      - series: 'onvif_ptz_pan{job="onvif_cameras",instance="axis"}'
+        values: '0x11'
+      - series: 'onvif_ptz_zoom{job="onvif_cameras",instance="axis"}'
+        values: '_ _ _ _ _ _ _ _ _ _ _ 0'
+      - series: 'probe_success{job="onvif_cameras",instance="fixed"}'
+        values: '1x11'
+      - series: 'onvif_ptz_supported{job="onvif_cameras",instance="fixed"}'
+        values: '0x11'
+      - series: 'probe_success{job="onvif_cameras",instance="pan"}'
+        values: '1x11'
+      - series: 'onvif_ptz_supported{job="onvif_cameras",instance="pan"}'
+        values: '1x11'
+      - series: 'onvif_ptz_pan{job="onvif_cameras",instance="pan"}'
+        values: '0x11'
+      - series: 'onvif_ptz_expected_pan{job="onvif_cameras",instance="pan"}'
+        values: '0x11'
+      - series: 'probe_success{job="onvif_cameras",instance="deviated"}'
+        values: '1x11'
+      - series: 'onvif_ptz_supported{job="onvif_cameras",instance="deviated"}'
+        values: '1x11'
+      - series: 'onvif_ptz_pan{job="onvif_cameras",instance="deviated"}'
+        values: '0.3x10 0'
+      - series: 'onvif_ptz_expected_pan{job="onvif_cameras",instance="deviated"}'
+        values: '0x11'
+      - series: 'onvif_ptz_tilt{job="onvif_cameras",instance="deviated"}'
+        values: '-0.3x10 0'
+      - series: 'onvif_ptz_expected_tilt{job="onvif_cameras",instance="deviated"}'
+        values: '0x11'
+      - series: 'onvif_ptz_zoom{job="onvif_cameras",instance="deviated"}'
+        values: '0.9x10 0'
+      - series: 'onvif_ptz_expected_zoom{job="onvif_cameras",instance="deviated"}'
+        values: '0x11'
+    promql_expr_test:
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 1m
+        exp_samples: []
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{instance="deviated",alertname="OnvifPtzPanDeviation"}'
+            value: 1
+          - labels: '{instance="deviated",alertname="OnvifPtzTiltDeviation"}'
+            value: 1
+          - labels: '{instance="deviated",alertname="OnvifPtzZoomDeviation"}'
+            value: 1
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{instance="none",alertname="OnvifPtzUnsupportedOrFailed"}'
+            value: 1
+          - labels: '{instance="partial",alertname="OnvifPtzUnsupportedOrFailed"}'
+            value: 1
+          - labels: '{instance="axis",alertname="OnvifPtzUnsupportedOrFailed"}'
+            value: 1
+          - labels: '{instance="deviated",alertname="OnvifPtzPanDeviation"}'
+            value: 1
+          - labels: '{instance="deviated",alertname="OnvifPtzTiltDeviation"}'
+            value: 1
+          - labels: '{instance="deviated",alertname="OnvifPtzZoomDeviation"}'
+            value: 1
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 11m
+        exp_samples: []
+
+  - name: Exporter 超时、池失效、队列和缓存阈值以及相机时间与对焦恢复
+    interval: 1m
+    input_series:
+      - series: 'onvif_exporter_cv_task_timeouts_total{job="onvif_exporter",instance="exporter"}'
+        values: '0 0 1x10'
+      - series: 'onvif_exporter_cv_pool_failures_total{job="onvif_exporter",instance="exporter"}'
+        values: '0 0 1x10'
+      - series: 'onvif_exporter_cv_queue_size{job="onvif_exporter",instance="exporter"}'
+        values: '8x10 0 0'
+      - series: 'onvif_exporter_cv_queue_capacity{job="onvif_exporter",instance="exporter"}'
+        values: '10x12'
+      - series: 'onvif_exporter_cv_cache_entries{job="onvif_exporter",instance="exporter"}'
+        values: '231x10 10 10'
+      - series: 'probe_success{job="onvif_cameras",instance="cam"}'
+        values: '1x12'
+      - series: 'onvif_system_time_drift_seconds{job="onvif_cameras",instance="cam"}'
+        values: '-301x10 0 0'
+      - series: 'onvif_imaging_autofocus_enabled{job="onvif_cameras",instance="cam"}'
+        values: '0x10 1 1'
+    promql_expr_test:
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 1m
+        exp_samples: []
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 2m
+        exp_samples:
+          - labels: '{instance="exporter",alertname="OnvifExporterCvTaskTimeout"}'
+            value: 1
+          - labels: '{instance="exporter",alertname="OnvifExporterCvPoolFailed"}'
+            value: 1
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 5m
+        exp_samples:
+          - labels: '{instance="exporter",alertname="OnvifExporterCvTaskTimeout"}'
+            value: 1
+          - labels: '{instance="exporter",alertname="OnvifExporterCvPoolFailed"}'
+            value: 1
+          - labels: '{instance="exporter",alertname="OnvifExporterCvQueueBacklog"}'
+            value: 1
+          - labels: '{instance="cam",alertname="OnvifCameraTimeDrift"}'
+            value: 1
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{instance="exporter",alertname="OnvifExporterCvTaskTimeout"}'
+            value: 1
+          - labels: '{instance="exporter",alertname="OnvifExporterCvPoolFailed"}'
+            value: 1
+          - labels: '{instance="exporter",alertname="OnvifExporterCvQueueBacklog"}'
+            value: 1
+          - labels: '{instance="exporter",alertname="OnvifExporterCvCacheTooLarge"}'
+            value: 1
+          - labels: '{instance="cam",alertname="OnvifCameraTimeDrift"}'
+            value: 1
+          - labels: '{instance="cam",alertname="OnvifAutofocusDisabled"}'
+            value: 1
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 11m
+        exp_samples: []
+
+  - name: 抓取比预期慢五秒，额外一次评估不重复计算同一份失败读数
+    interval: 65s
+    input_series:
+      - series: 'probe_success{job="onvif_cameras",instance="slow",expect_audio="true"}'
+        values: '1x18'
+      - series: 'onvif_audio_cache_valid{job="onvif_cameras",instance="slow",expect_audio="true"}'
+        values: '1x18'
+      - series: 'onvif_audio_probe_success{job="onvif_cameras",instance="slow",expect_audio="true"}'
+        values: '1x11 0 1x2 0 0 1'
+      - series: 'onvif_audio_mean_volume_db{job="onvif_cameras",instance="slow",expect_audio="true"}'
+        values: '-92x11 stale -92x2 stale _ -22'
+    promql_expr_test:
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 14m
+        exp_samples: []
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 15m
+        exp_samples:
+          - labels: '{instance="slow",alertname="OnvifAudioSilent"}'
+            value: 1
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 17m30s
+        exp_samples:
+          - labels: '{instance="slow",alertname="OnvifAudioSilent"}'
+            value: 1
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 18m
+        exp_samples:
+          - labels: '{instance="slow",alertname="OnvifAudioSilent"}'
+            value: 1
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 18m30s
+        exp_samples:
+          - labels: '{instance="slow",alertname="OnvifAudioSilent"}'
+            value: 1
+          - labels: '{instance="slow",alertname="OnvifAudioProbeFailed"}'
+            value: 1
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 19m
+        exp_samples:
+          - labels: '{instance="slow",alertname="OnvifAudioProbeFailed"}'
+            value: 1
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 19m30s
+        exp_samples: []
+
+  - name: 冷启动采样始终失败时，至少等五份状态再报警
+    interval: 1m
+    input_series:
+      - series: 'probe_success{job="onvif_cameras",instance="cold",expect_audio="true"}'
+        values: '1x6'
+      - series: 'onvif_audio_cache_valid{job="onvif_cameras",instance="cold",expect_audio="true"}'
+        values: '0x2 1x3'
+      - series: 'onvif_audio_probe_success{job="onvif_cameras",instance="cold",expect_audio="true"}'
+        values: '0x5 1'
+      - series: 'onvif_audio_mean_volume_db{job="onvif_cameras",instance="cold",expect_audio="true"}'
+        values: '_ _ _ _ _ _ -10'
+    promql_expr_test:
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 3m
+        exp_samples: []
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 4m
+        exp_samples:
+          - labels: '{instance="cold",alertname="OnvifAudioProbeFailed"}'
+            value: 1
+      - expr: 'count by (instance, alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 6m
+        exp_samples: []

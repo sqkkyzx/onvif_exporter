@@ -1,14 +1,24 @@
 [project]
 name = "onvif-exporter"
-version = "1.0.0b2"
+version = "1.0.0b3"
 description = "ONVIF/CV Exporter for Prometheus"
 requires-python = ">=3.14"
 dependencies = [
     "fastapi",
     "uvicorn",
     "prometheus-client",
+    "pydantic",
     "onvif-zeep",
+    "requests",
+    "urllib3",
+    "zeep",
     "opencv-python-headless",
     "ffmpeg-python",
     "webrtcvad-wheels==2.0.14",
+]
+
+[dependency-groups]
+build = [
+    "pyinstaller==6.22.3",
+    "pyinstaller-hooks-contrib==2026.11",
 ]

@@ -1,7 +1,12 @@
 __pycache__/
 *.py[cod]
 .venv/
+.idea/
+.ruff_cache/
+http-client.private.env.json
 build/
 dist/
 release/
 *.spec
+.env
+camera-credentials.json
