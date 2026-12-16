@@ -85,11 +85,14 @@ class OnvifTransportTests(unittest.TestCase):
         # calls after each operation so such an attempt still fails the test.
         payload = RESPONSES[name].format(token=token)
         response = requests.Response()
-        response.status_code = 200
+        is_fault = payload.startswith("<s:Fault>")
+        response.status_code = 500 if is_fault else 200
         response.headers["Content-Type"] = "application/soap+xml"
+        body = payload if is_fault else f'<{name}Response xmlns="{namespace}">{payload}</{name}Response>'
         response._content = f"""
-            <s:Envelope xmlns:s="{SOAP}" xmlns:tt="http://www.onvif.org/ver10/schema">
-              <s:Body><{name}Response xmlns="{namespace}">{payload}</{name}Response></s:Body>
+            <s:Envelope xmlns:s="{SOAP}" xmlns:tt="http://www.onvif.org/ver10/schema"
+                        xmlns:ter="http://www.onvif.org/ver10/error">
+              <s:Body>{body}</s:Body>
             </s:Envelope>""".encode()
         return response
 
@@ -224,6 +227,50 @@ class OnvifTransportTests(unittest.TestCase):
         with patch.dict(RESPONSES, GetStatus=status):
             self.assertEqual(camera_probe.sync_onvif_probe(*CAMERA)[2], {"pan": 0.5, "tilt": 0.25})
         self.check_transport()
+
+    def test_out_of_range_pan_tilt_keeps_zoom_and_an_unset_clock_remains_observable(self):
+        limits = """
+          <tt:DefaultAbsolutePantTiltPositionSpace>urn:p</tt:DefaultAbsolutePantTiltPositionSpace>
+          <tt:PanTiltLimits><tt:Range>
+            <tt:URI>urn:p</tt:URI>
+            <tt:XRange><tt:Min>-1</tt:Min><tt:Max>1</tt:Max></tt:XRange>
+            <tt:YRange><tt:Min>-1</tt:Min><tt:Max>1</tt:Max></tt:YRange>
+          </tt:Range></tt:PanTiltLimits>"""
+        profiles = RESPONSES["GetProfiles"].replace("</tt:PTZConfiguration>", limits + "</tt:PTZConfiguration>")
+        status = """
+          <PTZStatus><tt:Position>
+            <tt:PanTilt x="-4" y="99" space="urn:p"/><tt:Zoom x="0"/>
+          </tt:Position></PTZStatus>"""
+        clock = """
+          <SystemDateAndTime><tt:DateTimeType>NTP</tt:DateTimeType>
+            <tt:DaylightSavings>false</tt:DaylightSavings>
+            <tt:UTCDateTime>
+              <tt:Time><tt:Hour>0</tt:Hour><tt:Minute>0</tt:Minute><tt:Second>0</tt:Second></tt:Time>
+              <tt:Date><tt:Year>1970</tt:Year><tt:Month>1</tt:Month><tt:Day>1</tt:Day></tt:Date>
+            </tt:UTCDateTime>
+          </SystemDateAndTime>"""
+        with (
+            patch.dict(RESPONSES, GetProfiles=profiles, GetStatus=status, GetSystemDateAndTime=clock),
+            patch("camera_probe.time.time", return_value=1_700_000_000),
+            patch.object(camera_probe, "STRICT_ZERO_PTZ_CHECK", True),
+        ):
+            result = camera_probe.sync_onvif_probe(*CAMERA)
+        self.assertEqual(result[2], {"zoom": 0.0})
+        self.assertEqual(result[4], 1_700_000_000)
+        self.assertEqual(result[1], "rtsp://camera.invalid/video")
+
+    def test_optional_soap_fault_does_not_invent_a_position_or_focus_mode(self):
+        fault = (
+            '<s:Fault><s:Code><s:Value>s:Sender</s:Value>'
+            '<s:Subcode><s:Value>ter:ActionNotSupported</s:Value></s:Subcode></s:Code>'
+            '<s:Reason><s:Text xml:lang="en">Unsupported operation</s:Text></s:Reason></s:Fault>'
+        )
+        with patch.dict(RESPONSES, GetStatus=fault, GetImagingSettings=fault):
+            result = camera_probe.sync_onvif_probe(*CAMERA)
+        self.assertEqual(result[1], "rtsp://camera.invalid/video")
+        self.assertIsNone(result[2])
+        self.assertEqual(result[-1], -1)
+        self.assertEqual([c[0] for c in self.calls][-2:], ["GetImagingSettings", "GetStatus"])
 
     def test_audio_lookup_cannot_extend_an_existing_deadline(self):
         self.delays["GetStreamUri", "video"] = 7.5

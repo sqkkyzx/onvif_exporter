@@ -437,6 +437,8 @@ rate(onvif_exporter_audio_queue_wait_seconds_total[10m])
 
 ## 告警规则
 
+[设备读数判读指南](docs/DEVICE-READINGS.md)说明如何区分未声明能力、操作不支持、读数异常、采样超时和有效偏差。
+
 将[完整规则文件](examples/prometheus/onvif.rules.yml)复制到 Prometheus 配置目录，在主配置中加入以下路径。升级时替换原有同名告警，避免重复。仅更新 Exporter 不会自动修改 Prometheus 配置。
 
 ```yaml
