@@ -32,7 +32,7 @@
 
 ## 升级前必读
 
-本文对应预发布版本 `1.0.0b4`。已发布的 `v1.0.0b2` 镜像不包含以下修复，旧版 Linux x86_64 二进制还缺少 ONVIF WSDL/XSD 文件。请使用对应版本的制品或从当前源码构建。历史修复见 [b3 复审记录](docs/REVIEW-1.0.0b3.md)，本轮改动见 [b4 发布说明](docs/releases/v1.0.0b4.md)。
+本文对应发布候选版本 **`1.0.0rc1`**。已发布的 `v1.0.0b2` 镜像不包含以下修复，旧版 Linux x86_64 二进制还缺少 ONVIF WSDL/XSD 文件。请使用对应版本的制品或从当前源码构建。请先阅读[升级及回退指南](docs/UPGRADE-1.0.0rc1.md)，核对[接口、设备兼容范围及指标契约](docs/CONTRACT-1.0.md)。历次变更见 [b3](docs/releases/v1.0.0b3.md)、[b4](docs/releases/v1.0.0b4.md) 和 [rc1](docs/releases/v1.0.0rc1.md)。
 
 | 变更 | 迁移方法 |
 | --- | --- |
@@ -480,6 +480,8 @@ uv pip check
 .venv/bin/python main.py --version
 ```
 
+[契约测试](tests/test_contract.py) 读取文档中的 TOML 基线，检查接口、默认配置、34 个探测指标与 65 个运行指标。包含原始 `v1.0.0b2` 标签及对应 Git 对象的完整检出还可运行 `.venv/bin/python -B scripts/check_migration.py`，在内存中验证升级、切换凭据和回退。
+
 默认的 `python -m unittest discover` 也可发现完整测试集。手动调试示例见 [test_main.http](test_main.http)。把 HTTP Client 的私有变量放在本地 `http-client.private.env.json` 中。调用 `/probe` 会访问配置的设备，控制示例默认整段注释。
 
 ### 代码结构
@@ -493,10 +495,12 @@ uv pip check
 | `video_analysis.py` / `audio_analysis.py` | 视频帧、音量和 VAD 分析 |
 | `media_runtime.py` | 后台队列、进程池恢复和缓存 |
 | `probe_metrics.py` | 摄像机 Prometheus 样本生成 |
+| `media_check.py` / `scripts/check_wsdl.py` | 可在源码、镜像和单文件程序中运行的离线自检 |
+| `scripts/check_migration.py` / `scripts/check_artifact.py` | b2 升级回退演练与隔离制品验收 |
 
 ### 自动发布条件
 
-[GitHub Actions 工作流](.github/workflows/docker-build.yml) 对分支推送和拉取请求执行依赖检查、单元测试、WSDL 自检和 Prometheus 规则测试。检查通过后构建 Docker 镜像及 Linux x86_64 二进制，分别核对版本、协议定义、子进程轮换及合成音视频采样。只有发布任务具备写入权限。
+[GitHub Actions 工作流](.github/workflows/docker-build.yml) 对分支推送和拉取请求执行依赖检查、单元测试、WSDL 自检和 Prometheus 规则测试。检查通过后构建 Docker 镜像及 Linux x86_64 二进制，分别核对版本、协议定义、子进程轮换及合成音视频采样，并在隔离的网络环境验证真实 HTTP 入口和关闭行为。只有发布任务具备写入权限。
 
 - 仅 `master` 推送且 `pyproject.toml` 高于推送前版本时进入发布流程。升版时同步更新 `uv.lock`。同版本普通提交仅验证。降版、缺少基线、已有更高版本标签或同名标签指向其他提交时中止。
 - [版本检查脚本](scripts/release_version.py) 接受 `X.Y.Z`、`X.Y.Z.devN`、`X.Y.ZaN`、`X.Y.ZbN` 和 `X.Y.ZrcN`。用 `python scripts/release_version.py --before "$(git rev-parse HEAD)" --outputs` 预览工作区升版判断。只有正式版在 Release 发布成功后更新 `latest`。

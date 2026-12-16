@@ -120,13 +120,14 @@ class OnvifPoolTests(unittest.IsolatedAsyncioTestCase):
             command.assert_called_once()
 
     async def test_queue_time_is_charged_to_original_deadline(self):
-        active = await self.start_blocked(self.probes)
         with patch("onvif_runtime.time") as clock:
             clock.monotonic.return_value = 100.0
+            active = await self.start_blocked(self.probes)
             waiting = asyncio.create_task(self.probes.run(lambda *, deadline: deadline, timeout=2))
             await asyncio.sleep(0)
             clock.monotonic.return_value = 101.5
             self.release.set()
             await active
             self.assertEqual(await waiting, 102.0)
-            self.assertAlmostEqual(self.probes.stats.queue_wait, 1.5, places=2)
+            self.assertEqual(self.probes.stats.queue_wait, 1.5)
+            self.assertEqual(self.probes.stats.duration, 1.5)

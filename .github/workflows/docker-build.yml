@@ -52,6 +52,8 @@ jobs:
           .venv/bin/python -m unittest discover -s tests -v
           .venv/bin/python main.py --check-wsdl
           .venv/bin/python main.py --check-media
+      - name: 演练从 b2 升级及回退
+        run: .venv/bin/python -B scripts/check_migration.py
       - name: 检查告警规则及时间序列
         run: |
           promtool=(docker run --rm --network none --entrypoint /bin/promtool \
@@ -117,6 +119,13 @@ jobs:
         run: |
           docker run --rm -e VERSION -v "$PWD:/src" -w /src \
             python:3.14-slim-bookworm bash scripts/build-linux-binary.sh
+      - name: 在独立无网络环境核验两种制品的启动、HTTP 接口和关闭
+        if: steps.saved.outputs.artifact_id == ''
+        run: |
+          isolated=(docker run --rm --network none -v "$PWD/scripts/check_artifact.py:/check.py:ro")
+          "${isolated[@]}" onvif-exporter:ci python /check.py "$VERSION" python /app/main.py
+          "${isolated[@]}" -v "$PWD/release/onvif-exporter-linux-x86_64-v$VERSION:/candidate:ro" \
+            python:3.14-slim-bookworm python /check.py "$VERSION" /candidate/onvif-exporter
       - name: 保存已验证的二进制包
         if: steps.saved.outputs.artifact_id == ''
         uses: actions/upload-artifact@v7
